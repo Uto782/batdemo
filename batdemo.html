@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>BatDemo BLE Controller</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 16px; line-height: 1.5; }
+    button { padding: 10px 14px; margin: 6px 6px 6px 0; }
+    .row { margin-top: 10px; }
+    #log { white-space: pre-wrap; background: #f6f6f6; padding: 10px; border-radius: 8px; min-height: 120px; }
+    .pill { display:inline-block; padding: 2px 8px; border-radius: 999px; background:#eee; margin-left:8px; }
+  </style>
+</head>
+<body>
+  <h1>BatDemo BLE</h1>
+
+  <div class="row">
+    <button id="btnConnect">接続</button>
+    <button id="btnDisconnect" disabled>切断</button>
+    <span id="status" class="pill">未接続</span>
+  </div>
+
+  <h2>親 → バット（パターン送信）</h2>
+  <div class="row">
+    <button class="btnPattern" data-id="1" disabled>パターン1（チャンス）</button>
+    <button class="btnPattern" data-id="2" disabled>パターン2（ピンチ）</button>
+    <button class="btnPattern" data-id="0" disabled>停止（0）</button>
+    <button class="btnPattern" data-id="255" disabled>停止（255）</button>
+  </div>
+
+  <h2>バット → 親（TAP通知）</h2>
+  <div class="row">
+    TAP回数: <strong id="tapCount">0</strong>
+  </div>
+
+  <h2>ログ</h2>
+  <div id="log"></div>
+
+<script>
+  // ===== BLE UUID（Arduino側と一致）=====
+  const SERVICE_UUID  = "12345678-1234-5678-1234-56789abcdef0";
+  const PATTERN_UUID  = "12345678-1234-5678-1234-56789abcdef1"; // write
+  const TAP_UUID      = "12345678-1234-5678-1234-56789abcdef2"; // notify
+
+  let device = null;
+  let server = null;
+  let patternChar = null;
+  let tapChar = null;
+
+  const elStatus = document.getElementById("status");
+  const elLog = document.getElementById("log");
+  const elTap = document.getElementById("tapCount");
+
+  const btnConnect = document.getElementById("btnConnect");
+  const btnDisconnect = document.getElementById("btnDisconnect");
+  const patternButtons = Array.from(document.querySelectorAll(".btnPattern"));
+
+  function log(msg) {
+    const t = new Date().toLocaleTimeString();
+    elLog.textContent = `[${t}] ${msg}\n` + elLog.textContent;
+  }
+
+  function setConnectedUI(connected) {
+    btnDisconnect.disabled = !connected;
+    patternButtons.forEach(b => b.disabled = !connected);
+    elStatus.textContent = connected ? "接続中" : "未接続";
+  }
+
+  async function connect() {
+    if (!navigator.bluetooth) {
+      alert("このブラウザはWeb Bluetoothに対応していません（Chrome/Edgeを使用してください）");
+      return;
+    }
+
+    try {
+      log("デバイス選択を開始します");
+      device = await navigator.bluetooth.requestDevice({
+        filters: [{ name: "BatDemo" }],
+        optionalServices: [SERVICE_UUID],
+      });
+
+      device.addEventListener("gattserverdisconnected", onDisconnected);
+
+      log(`選択: ${device.name || "(no name)"} / id=${device.id}`);
+      server = await device.gatt.connect();
+      log("GATT接続完了");
+
+      const service = await server.getPrimaryService(SERVICE_UUID);
+      log("Service取得完了");
+
+      patternChar = await service.getCharacteristic(PATTERN_UUID);
+      tapChar = await service.getCharacteristic(TAP_UUID);
+      log("Characteristic取得完了");
+
+      await tapChar.startNotifications();
+      tapChar.addEventListener("characteristicvaluechanged", onTapNotify);
+      log("TAP通知を開始しました");
+
+      setConnectedUI(true);
+    } catch (e) {
+      log(`接続エラー: ${e}`);
+      setConnectedUI(false);
+    }
+  }
+
+  function onDisconnected() {
+    log("切断されました");
+    setConnectedUI(false);
+    device = null;
+    server = null;
+    patternChar = null;
+    tapChar = null;
+  }
+
+  async function disconnect() {
+    try {
+      if (device && device.gatt && device.gatt.connected) {
+        device.gatt.disconnect();
+      }
+    } catch (e) {
+      log(`切断エラー: ${e}`);
+    }
+  }
+
+  function onTapNotify(ev) {
+    const v = ev.target.value;
+    const count = v.getUint8(0);
+    elTap.textContent = String(count);
+    log(`TAP通知: ${count}`);
+  }
+
+  async function sendPattern(id) {
+    if (!patternChar) {
+      log("未接続のため送信できません");
+      return;
+    }
+    try {
+      const u8 = new Uint8Array([id & 0xff]);
+      await patternChar.writeValue(u8);
+      log(`パターン送信: ${id}`);
+    } catch (e) {
+      log(`送信エラー: ${e}`);
+    }
+  }
+
+  btnConnect.addEventListener("click", connect);
+  btnDisconnect.addEventListener("click", disconnect);
+
+  patternButtons.forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.id);
+      sendPattern(id);
+    });
+  });
+
+  setConnectedUI(false);
+</script>
+</body>
+</html>
